@@ -17,7 +17,7 @@ from PyQt6.QtMultimediaWidgets import QVideoWidget
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from bass_engine import BassEngine
 
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.1.1"
 GITHUB_REPO = "Mahfud-PG/pc-player"
 
 class UpdateCheckerThread(QThread):
@@ -1094,12 +1094,8 @@ del "%~f0"
 
                 self.playlist_widget.setCurrentRow(index)
                 
-        if getattr(self, "fade_timer", None) and self.fade_timer.isActive():
-            self.fade_timer.stop()
-            self.audio_output.setVolume(self.volume_slider.value() / 100.0)
-            self.bass_engine.set_volume(self.volume_slider.value() / 100.0)
-            _switch_track()
-        elif self.is_currently_playing():
+        self.finish_fade()
+        if self.is_currently_playing():
             self.do_fade_out(_switch_track)
         else:
             _switch_track()
@@ -1144,8 +1140,7 @@ del "%~f0"
                 self.play_next()
 
     def toggle_play(self):
-        if getattr(self, "fade_timer", None) and self.fade_timer.isActive():
-            return
+        self.finish_fade()
             
         if self.is_currently_playing():
             def _pause():
@@ -1159,6 +1154,8 @@ del "%~f0"
         else:
             if self.current_index == -1 and self.playlist_files:
                 self.play_track(0)
+            elif self.is_bass_active and not self.bass_engine.channel:
+                self.play_track(self.current_index)
             else:
                 def _play():
                     if self.is_bass_active:
@@ -1170,8 +1167,7 @@ del "%~f0"
                 self.do_fade_in(_play)
 
     def stop_media(self):
-        if getattr(self, "fade_timer", None) and self.fade_timer.isActive():
-            return
+        self.finish_fade()
             
         def _stop():
             if self.is_bass_active:
@@ -1188,51 +1184,63 @@ del "%~f0"
         else:
             _stop()
 
-    def do_fade_out(self, callback, fast=False):
-        self.fade_timer = QTimer(self)
-        self.fade_timer.setInterval(10 if fast else 25)
-        self.current_fade_vol = self.audio_output.volume()
-        steps = 5 if fast else 15
-        self.fade_step_val = self.current_fade_vol / steps if steps > 0 else 0
-        
-        def step():
-            self.current_fade_vol -= self.fade_step_val
-            if self.current_fade_vol <= 0:
-                self.audio_output.setVolume(0)
-                self.bass_engine.set_volume(0)
-                self.fade_timer.stop()
+    def finish_fade(self):
+        # Complete pending transport actions before accepting another command.
+        # A completion can start a fade-in, so drain that too.
+        while getattr(self, "fade_timer", None) is not None:
+            timer = self.fade_timer
+            self.fade_timer = None
+            timer.stop()
+            timer.deleteLater()
+            callback = getattr(self, "fade_completion", None)
+            self.fade_completion = None
+            if callback:
                 callback()
-            else:
-                self.audio_output.setVolume(self.current_fade_vol)
-                self.bass_engine.set_volume(self.current_fade_vol)
-        
-        self.fade_timer.timeout.connect(step)
-        self.fade_timer.start()
+        volume = self.volume_slider.value() / 100.0
+        self.audio_output.setVolume(volume)
+        self.bass_engine.set_volume(volume)
+
+    def start_fade(self, target, callback, fast):
+        self.finish_fade()
+        timer = QTimer(self)
+        self.fade_timer = timer
+        self.fade_completion = callback
+        timer.setInterval(10 if fast else 25)
+        start = self.audio_output.volume() if target == 0 else 0.0
+        self.audio_output.setVolume(start)
+        self.bass_engine.set_volume(start)
+        steps = 5 if fast else 15
+        tick = 0
+
+        def step():
+            nonlocal tick
+            tick += 1
+            # Integer tick count guarantees termination, including muted audio.
+            end = self.volume_slider.value() / 100.0 if target != 0 else 0.0
+            volume = start + (end - start) * min(tick / steps, 1.0)
+            self.audio_output.setVolume(volume)
+            self.bass_engine.set_volume(volume)
+            if tick >= steps:
+                timer.stop()
+                timer.deleteLater()
+                self.fade_timer = None
+                completion = self.fade_completion
+                self.fade_completion = None
+                if completion:
+                    completion()
+
+        timer.timeout.connect(step)
+        timer.start()
+
+    def do_fade_out(self, callback, fast=False):
+        self.start_fade(0, callback, fast)
 
     def do_fade_in(self, callback, fast=False):
-        target_vol = self.volume_slider.value() / 100.0
+        self.finish_fade()
         self.audio_output.setVolume(0)
         self.bass_engine.set_volume(0)
         callback()
-        
-        self.fade_timer = QTimer(self)
-        self.fade_timer.setInterval(10 if fast else 25)
-        self.current_fade_vol = 0.0
-        steps = 5 if fast else 15
-        self.fade_step_val = target_vol / steps if steps > 0 else 0
-        
-        def step():
-            self.current_fade_vol += self.fade_step_val
-            if self.current_fade_vol >= target_vol:
-                self.audio_output.setVolume(target_vol)
-                self.bass_engine.set_volume(target_vol)
-                self.fade_timer.stop()
-            else:
-                self.audio_output.setVolume(self.current_fade_vol)
-                self.bass_engine.set_volume(self.current_fade_vol)
-                
-        self.fade_timer.timeout.connect(step)
-        self.fade_timer.start()
+        self.start_fade(1, None, fast)
 
     def play_next(self):
         if self.is_shuffle and len(self.playlist_files) > 1:
