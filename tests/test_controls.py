@@ -223,3 +223,36 @@ def test_speech_module_is_safe_without_nvda(tmp_path, monkeypatch):
     code = speaker.speak('Uji suara')
     assert code in (0, -1, -2, -3)
     assert 'speak: Uji suara' in log.read_text(encoding='utf-8')
+
+
+def _silent_wav(path, seconds):
+    with wave.open(str(path), 'wb') as w:
+        w.setparams((2, 2, 44100, 0, 'NONE', 'not compressed'))
+        w.writeframes(b'\0' * int(44100 * 4 * seconds))
+
+
+def test_repeat_keeps_looping_after_next_track(player, tmp_path):
+    short = tmp_path / 'short.wav'
+    _silent_wav(short, 1.2)
+    player.playlist_files.append(str(short))
+    player.playlist_widget.addItem('short')
+    player.toggle_repeat()
+    assert player.is_repeat
+    player.play_next()
+    QTest.qWait(700)
+    assert player.current_index == 1
+    assert player.is_repeat, 'repeat turned itself off when switching tracks'
+    QTest.qWait(1600)
+    assert player.current_index == 1, 'repeat did not loop the active track'
+    assert player.is_currently_playing()
+
+
+def test_repeat_setting_survives_restart(player):
+    player.toggle_repeat()
+    assert player.is_repeat
+    second = PCPlayer()
+    try:
+        assert second.is_repeat is True, 'repeat state was not restored from settings'
+        assert 'Repeat: ON' in second.windowTitle(), second.windowTitle()
+    finally:
+        second.deleteLater()

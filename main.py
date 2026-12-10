@@ -224,8 +224,8 @@ class PCPlayer(QMainWindow):
         
         self.original_urls = {}
         
-        # Status Pemutaran
-        self.is_repeat = False
+        # Status Pemutaran (repeat disimpan agar tidak kembali mati setiap aplikasi dibuka)
+        self.is_repeat = self.settings.value("repeat", False, type=bool)
         self.is_shuffle = False
         
         # Load Theme
@@ -244,6 +244,7 @@ class PCPlayer(QMainWindow):
         
         self.apply_theme()
         self.setup_shortcuts()
+        self.update_title()  # tampilkan status repeat yang dipulihkan dari pengaturan
         
         # Connect signals
         self.player.positionChanged.connect(self.update_position)
@@ -584,6 +585,7 @@ del "%~f0"
 
     def toggle_repeat(self):
         self.is_repeat = not self.is_repeat
+        self.settings.setValue("repeat", self.is_repeat)
         self.update_title()
         self.say(self.tr("Ulangi lagu aktif") if self.is_repeat else self.tr("Ulangi lagu mati"))
         
