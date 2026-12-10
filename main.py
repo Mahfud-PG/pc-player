@@ -16,9 +16,33 @@ from PyQt6.QtMultimedia import QMediaPlayer, QAudioOutput, QMediaMetaData
 from PyQt6.QtMultimediaWidgets import QVideoWidget
 from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from bass_engine import BassEngine
+from speech import Speech
 
 APP_VERSION = "2.1.1"
 GITHUB_REPO = "Mahfud-PG/pc-player"
+
+# Daftar pintasan untuk tombol H; tiap bagian diterjemahkan lewat tr().
+SHORTCUT_HELP_PARTS = [
+    "Spasi: mainkan atau jeda",
+    "Panah atas dan bawah: volume",
+    "Panah kiri dan kanan: geser lima detik",
+    "S: lambat setengah kali",
+    "D: kecepatan normal",
+    "F: cepat satu setengah kali",
+    "R: ulangi lagu",
+    "C: acak",
+    "Satu: turunkan nada",
+    "Dua: nada normal",
+    "Tiga: naikkan nada",
+    "Kurung siku kiri: titik A loop",
+    "Kurung siku kanan: titik B loop",
+    "Garis miring terbalik: hapus loop",
+    "G: lagu berikutnya",
+    "A: lagu sebelumnya",
+    "I: info audio",
+    "F11: layar penuh",
+    "H: daftar pintasan ini",
+]
 
 class UpdateCheckerThread(QThread):
     update_found = pyqtSignal(str, str, str)  # version, notes, download_url
@@ -184,6 +208,10 @@ class PCPlayer(QMainWindow):
         
         self.current_language = self.settings.value("language", "id")
 
+        # Pengumuman pintasan: setiap tombol transport harus menjawab lewat NVDA.
+        self.speaker = Speech()
+        self._keyboard_shortcut = False
+
         # Default Volume
         saved_volume = self.settings.value("volume", 1.0, type=float)
         self.audio_output.setVolume(saved_volume)
@@ -308,57 +336,107 @@ class PCPlayer(QMainWindow):
         # Apply initial translations
         self.update_ui_texts()
         
+    def bind_shortcut(self, sequence, handler):
+        """Daftarkan satu pintasan; penanda keyboard dipakai untuk memutuskan speech."""
+        shortcut = QShortcut(QKeySequence(sequence), self)
+        shortcut.activated.connect(lambda: self._invoke_shortcut(handler))
+        return shortcut
+
+    def _invoke_shortcut(self, handler):
+        self._keyboard_shortcut = True
+        try:
+            handler()
+        finally:
+            self._keyboard_shortcut = False
+
+    def say(self, text, force=False, interrupt=False):
+        """Umumkan hasil aksi ke NVDA.
+
+        Hanya berbicara saat aksi datang dari pintasan keyboard (atau force=True),
+        supaya klik tombol yang sudah dibacakan NVDA tidak berbunyi dua kali.
+        """
+        if not (force or getattr(self, "_keyboard_shortcut", False)):
+            return
+        try:
+            self.speaker.speak(text, interrupt=interrupt)
+        except Exception:
+            pass
+
+    def announce_track(self, template):
+        """Ucapkan posisi lagu aktif, mis. 'Lagu berikutnya. Lagu 2 dari 5: Judul'."""
+        if not (0 <= self.current_index < len(self.playlist_files)):
+            return
+        item = self.playlist_widget.item(self.current_index)
+        if item is not None:
+            title = item.text()
+        else:
+            title = os.path.basename(self.playlist_files[self.current_index])
+        message = self.tr(template).format(
+            i=self.current_index + 1,
+            n=len(self.playlist_files),
+            title=title,
+        )
+        self.say(message, force=True)
+
+    def show_shortcut_help(self):
+        """H: bacakan daftar seluruh pintasan yang aktif."""
+        parts = [self.tr(part) for part in SHORTCUT_HELP_PARTS]
+        self.say(". ".join(parts) + ".", interrupt=True)
+
     def setup_shortcuts(self):
-        # Mendaftarkan shortcut secara global di dalam aplikasi
-        QShortcut(QKeySequence(Qt.Key.Key_Space), self, self.toggle_play)
-        QShortcut(QKeySequence("Ctrl+T"), self).activated.connect(self.set_sleep_timer)
-        QShortcut(QKeySequence(Qt.Key.Key_G), self, self.play_next)
-        QShortcut(QKeySequence(Qt.Key.Key_A), self, self.play_prev)
-        QShortcut(QKeySequence(Qt.Key.Key_Up), self, self.volume_up)
-        QShortcut(QKeySequence(Qt.Key.Key_Down), self, self.volume_down)
-        QShortcut(QKeySequence(Qt.Key.Key_Right), self, self.forward_5s)
-        QShortcut(QKeySequence(Qt.Key.Key_Left), self, self.backward_5s)
-        QShortcut(QKeySequence(Qt.Key.Key_Escape), self, self.exit_fullscreen)
-        
+        # Pendaftaran shortcut global di dalam aplikasi
+        self.bind_shortcut(Qt.Key.Key_Space, self.toggle_play)
+        self.bind_shortcut("Ctrl+T", self.set_sleep_timer)
+        self.bind_shortcut(Qt.Key.Key_G, self.play_next)
+        self.bind_shortcut(Qt.Key.Key_A, self.play_prev)
+        self.bind_shortcut(Qt.Key.Key_Up, self.volume_up)
+        self.bind_shortcut(Qt.Key.Key_Down, self.volume_down)
+        self.bind_shortcut(Qt.Key.Key_Right, self.forward_5s)
+        self.bind_shortcut(Qt.Key.Key_Left, self.backward_5s)
+        self.bind_shortcut(Qt.Key.Key_Escape, self.exit_fullscreen)
+
         # Shortcut Kecepatan Pemutaran
-        QShortcut(QKeySequence(Qt.Key.Key_S), self, self.speed_slow)
-        QShortcut(QKeySequence(Qt.Key.Key_D), self, self.speed_normal)
-        QShortcut(QKeySequence(Qt.Key.Key_F), self, self.speed_fast)
-        
+        self.bind_shortcut(Qt.Key.Key_S, self.speed_slow)
+        self.bind_shortcut(Qt.Key.Key_D, self.speed_normal)
+        self.bind_shortcut(Qt.Key.Key_F, self.speed_fast)
+
         # Shortcut Repeat & Shuffle
-        QShortcut(QKeySequence(Qt.Key.Key_R), self, self.toggle_repeat)
-        QShortcut(QKeySequence("C"), self).activated.connect(self.toggle_shuffle)
-        
+        self.bind_shortcut(Qt.Key.Key_R, self.toggle_repeat)
+        self.bind_shortcut("C", self.toggle_shuffle)
+
         # Shortcut Transpose Nada
-        QShortcut(QKeySequence("1"), self, self.pitch_down)
-        QShortcut(QKeySequence("2"), self, self.pitch_reset)
-        QShortcut(QKeySequence("3"), self, self.pitch_up)
-        
+        self.bind_shortcut("1", self.pitch_down)
+        self.bind_shortcut("2", self.pitch_reset)
+        self.bind_shortcut("3", self.pitch_up)
+
         # Shortcut A-B Loop
-        QShortcut(QKeySequence("["), self).activated.connect(self.set_loop_a)
-        QShortcut(QKeySequence("]"), self).activated.connect(self.set_loop_b)
-        QShortcut(QKeySequence("\\"), self).activated.connect(self.clear_loop)
-        
+        self.bind_shortcut("[", self.set_loop_a)
+        self.bind_shortcut("]", self.set_loop_b)
+        self.bind_shortcut("\\", self.clear_loop)
+
         # Shortcut Search & Download
-        QShortcut(QKeySequence("Ctrl+F"), self).activated.connect(self.search_song)
-        QShortcut(QKeySequence("Ctrl+D"), self).activated.connect(self.download_current)
-        
+        self.bind_shortcut("Ctrl+F", self.search_song)
+        self.bind_shortcut("Ctrl+D", self.download_current)
+
         # Shortcut Layar Penuh
-        QShortcut(QKeySequence("F11"), self).activated.connect(self.toggle_fullscreen)
-        
+        self.bind_shortcut("F11", self.toggle_fullscreen)
+
         # Shortcut Info Audio
-        QShortcut(QKeySequence(Qt.Key.Key_I), self, self.show_audio_info)
-        
+        self.bind_shortcut(Qt.Key.Key_I, self.show_audio_info)
+
         # Shortcut Paste URL
-        QShortcut(QKeySequence("Ctrl+L"), self, self.prompt_url)
-        
+        self.bind_shortcut("Ctrl+L", self.prompt_url)
+
         # Shortcut Hapus Playlist
-        QShortcut(QKeySequence(Qt.Key.Key_Delete), self, self.remove_selected_item)
-        QShortcut(QKeySequence("Ctrl+Delete"), self, self.clear_playlist)
-        
+        self.bind_shortcut(Qt.Key.Key_Delete, self.remove_selected_item)
+        self.bind_shortcut("Ctrl+Delete", self.clear_playlist)
+
         # Shortcut Save/Load Playlist
-        QShortcut(QKeySequence("Ctrl+S"), self, self.save_playlist)
-        QShortcut(QKeySequence("Ctrl+O"), self, self.load_playlist)
+        self.bind_shortcut("Ctrl+S", self.save_playlist)
+        self.bind_shortcut("Ctrl+O", self.load_playlist)
+
+        # Daftar pintasan (dibacakan)
+        self.bind_shortcut("H", self.show_shortcut_help)
 
     def keyPressEvent(self, event):
         key = event.key()
@@ -458,12 +536,36 @@ del "%~f0"
         QMessageBox.warning(self, "Error Unduh", f"Gagal mengunduh pembaruan:\n{err}")
 
     def notify(self, title, message):
-        msg = QMessageBox(self)
-        msg.setWindowTitle(title)
-        msg.setText(message)
-        msg.setStandardButtons(QMessageBox.StandardButton.NoButton)
-        msg.show()
-        QTimer.singleShot(800, msg.accept)
+        """Tampilkan pemberitahuan singkat tanpa merebut fokus keyboard.
+
+        Kotak pesan modal membuat pengguna pembaca layar kehilangan posisi di
+        daftar putar; pengumuman suara sudah ditangani say(), jadi ini hanya
+        isyarat visual untuk pengguna awas.
+        """
+        toast = QLabel(self)
+        toast.setObjectName("toastLabel")
+        toast.setText(f"{title}: {message}" if title and message else (title or message))
+        toast.setWordWrap(True)
+        toast.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        toast.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        toast.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        background = "#333333" if self.is_dark_theme else "#ffffff"
+        foreground = "#ffffff" if self.is_dark_theme else "#111111"
+        border = "#555555" if self.is_dark_theme else "#c0c0c0"
+        toast.setStyleSheet(
+            "QLabel#toastLabel { background-color: %s; color: %s; border: 1px solid %s;"
+            " border-radius: 6px; padding: 8px 14px; font-size: 13px; }"
+            % (background, foreground, border)
+        )
+        toast.setFixedWidth(max(240, min(self.width() - 40, 560)))
+        toast.adjustSize()
+        toast.move(
+            max(0, (self.width() - toast.width()) // 2),
+            max(0, self.height() - toast.height() - 30),
+        )
+        toast.show()
+        toast.raise_()
+        QTimer.singleShot(2200, toast.deleteLater)
 
     def on_url_fetched(self, title, stream_url, original_url, error):
         self.update_title() # Kembalikan judul normal
@@ -483,10 +585,12 @@ del "%~f0"
     def toggle_repeat(self):
         self.is_repeat = not self.is_repeat
         self.update_title()
+        self.say(self.tr("Ulangi lagu aktif") if self.is_repeat else self.tr("Ulangi lagu mati"))
         
     def toggle_shuffle(self):
         self.is_shuffle = not self.is_shuffle
         self.update_title()
+        self.say(self.tr("Acak aktif") if self.is_shuffle else self.tr("Acak nonaktif"))
         
     def pitch_down(self):
         self.set_pitch(self.current_pitch - 1)
@@ -512,7 +616,19 @@ del "%~f0"
             
         if not self.is_bass_active and self.current_index >= 0:
             msg += " (Video/Streaming tidak mendukung transpose)"
-            
+            video_warning = True
+        else:
+            video_warning = False
+
+        spoke = self.tr("Transpose normal") if self.current_pitch == 0 else (
+            self.tr("Transpose naik {n}").format(n=self.current_pitch)
+            if self.current_pitch > 0
+            else self.tr("Transpose turun {n}").format(n=abs(self.current_pitch))
+        )
+        if video_warning:
+            spoke += ". " + self.tr("Video tidak mendukung transpose")
+        self.say(spoke, interrupt=True)
+
         self.notify(self.tr("Transpose"), msg)
 
     def update_title(self):
@@ -564,10 +680,12 @@ del "%~f0"
     def volume_up(self):
         new_vol = min(100, self.volume_slider.value() + 5)
         self.volume_slider.setValue(new_vol)
+        self.say(self.tr("Volume {n} persen").format(n=new_vol), interrupt=True)
         
     def volume_down(self):
         new_vol = max(0, self.volume_slider.value() - 5)
         self.volume_slider.setValue(new_vol)
+        self.say(self.tr("Volume {n} persen").format(n=new_vol), interrupt=True)
         
     def smooth_seek(self, position):
         if self.is_currently_playing():
@@ -583,27 +701,33 @@ del "%~f0"
         dur = self.bass_engine.get_duration_ms() if self.is_bass_active else self.player.duration()
         new_pos = min(dur, cur_pos + 5000)
         self.smooth_seek(new_pos)
+        self.say(self.tr("Maju 5 detik, posisi {t}").format(t=self.format_time(new_pos)), interrupt=True)
         
     def backward_5s(self):
         cur_pos = self.bass_engine.get_position_ms() if self.is_bass_active else self.player.position()
         new_pos = max(0, cur_pos - 5000)
         self.smooth_seek(new_pos)
+        self.say(self.tr("Mundur 5 detik, posisi {t}").format(t=self.format_time(new_pos)), interrupt=True)
         
     def exit_fullscreen(self):
         if self.isFullScreen():
             self.showNormal()
+            self.say(self.tr("Layar normal"))
 
     def speed_slow(self):
         self.player.setPlaybackRate(0.5)
         self.bass_engine.set_playback_rate(0.5)
+        self.say(self.tr("Lambat, setengah kali"))
         
     def speed_normal(self):
         self.player.setPlaybackRate(1.0)
         self.bass_engine.set_playback_rate(1.0)
+        self.say(self.tr("Kecepatan normal"))
         
     def speed_fast(self):
         self.player.setPlaybackRate(1.5)
         self.bass_engine.set_playback_rate(1.5)
+        self.say(self.tr("Cepat, satu setengah kali"))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -641,27 +765,35 @@ del "%~f0"
         if self.video_widget.isVisible():
             if self.isFullScreen():
                 self.showNormal()
+                self.say(self.tr("Layar normal"))
             else:
                 self.showFullScreen()
+                self.say(self.tr("Layar penuh"))
         else:
+            message = self.tr("Layar penuh hanya berlaku saat memutar video.")
+            self.say(message)
             self.notify("Info", "Layar penuh hanya berlaku saat memutar video.")
 
     def set_loop_a(self):
         cur_pos = self.bass_engine.get_position_ms() if self.is_bass_active else self.player.position()
         self.loop_a = cur_pos
+        self.say(self.tr("Titik A loop disetel"))
         self.notify("A-B Loop", "Titik A ditandai.")
         
     def set_loop_b(self):
         cur_pos = self.bass_engine.get_position_ms() if self.is_bass_active else self.player.position()
         if self.loop_a != -1 and cur_pos > self.loop_a:
             self.loop_b = cur_pos
+            self.say(self.tr("Loop A-B aktif"))
             self.notify("A-B Loop", "Titik B ditandai. Looping aktif.")
         else:
+            self.say(self.tr("Tandai titik A dulu, dan titik B harus setelah titik A"))
             self.notify("Error", "Tandai Titik A terlebih dahulu, dan pastikan Titik B berada setelah Titik A.")
             
     def clear_loop(self):
         self.loop_a = -1
         self.loop_b = -1
+        self.say(self.tr("Loop dibatalkan"))
         self.notify("A-B Loop", "Looping dibatalkan.")
 
     def search_song(self):
@@ -685,12 +817,13 @@ del "%~f0"
             else:
                 self.notify("Download Error", "Ini adalah file lokal. Hanya tautan streaming yang dapat diunduh.")
 
-    def tr(self, text):
+    def tr(self, text) -> str:
         import lang
         lang_code = getattr(self, "current_language", "id")
         if lang_code == "id" or text not in lang.TRANSLATIONS:
             return text
-        return lang.TRANSLATIONS[text].get(lang_code, text)
+        translated = lang.TRANSLATIONS[text].get(lang_code)
+        return translated if translated else text
 
     def set_language(self, lang_code):
         self.current_language = lang_code
@@ -779,6 +912,7 @@ del "%~f0"
         lang_en_action = lang_menu.addAction("🇬🇧 English")
         
         info_action = sys_menu.addAction(self.tr("Info Audio (I)"))
+        shortcut_help_action = sys_menu.addAction(self.tr("Daftar Pintasan (H)"))
         update_action = sys_menu.addAction(self.tr("Periksa Pembaruan..."))
         register_action = sys_menu.addAction(self.tr("Jadikan Pemutar Utama (Daftarkan ke Windows)"))
         
@@ -796,6 +930,12 @@ del "%~f0"
             self.set_language("en")
         elif action == sleep_action:
             self.set_sleep_timer()
+        elif action == shortcut_help_action:
+            self._keyboard_shortcut = True
+            try:
+                self.show_shortcut_help()
+            finally:
+                self._keyboard_shortcut = False
         elif action == play_pause_action:
             self.toggle_play()
         elif action == next_action:
@@ -1141,8 +1281,9 @@ del "%~f0"
 
     def toggle_play(self):
         self.finish_fade()
+        was_playing = self.is_currently_playing()
             
-        if self.is_currently_playing():
+        if was_playing:
             def _pause():
                 if self.is_bass_active:
                     self.bass_engine.pause()
@@ -1151,11 +1292,16 @@ del "%~f0"
                     self.player.pause()
                 self.play_btn.setText("▶")
             self.do_fade_out(_pause)
+            self.say(self.tr("Dijeda"))
         else:
             if self.current_index == -1 and self.playlist_files:
                 self.play_track(0)
+                self.say(self.tr("Diputar"))
             elif self.is_bass_active and not self.bass_engine.channel:
                 self.play_track(self.current_index)
+                self.say(self.tr("Diputar"))
+            elif not self.playlist_files:
+                self.say(self.tr("Tidak ada lagu untuk diputar"))
             else:
                 def _play():
                     if self.is_bass_active:
@@ -1165,6 +1311,7 @@ del "%~f0"
                         self.player.play()
                     self.play_btn.setText("⏸")
                 self.do_fade_in(_play)
+                self.say(self.tr("Diputar"))
 
     def stop_media(self):
         self.finish_fade()
@@ -1248,17 +1395,24 @@ del "%~f0"
             while next_idx == self.current_index:
                 next_idx = random.randint(0, len(self.playlist_files) - 1)
             self.play_track(next_idx)
+            self.announce_track("Lagu berikutnya. Lagu {i} dari {n}: {title}")
         elif self.current_index < len(self.playlist_files) - 1:
             self.play_track(self.current_index + 1)
+            self.announce_track("Lagu berikutnya. Lagu {i} dari {n}: {title}")
         else:
             self.stop_media()
+            self.say(self.tr("Tidak ada lagu berikutnya"), force=True)
 
     def play_prev(self):
         cur_pos = self.bass_engine.get_position_ms() if self.is_bass_active else self.player.position()
         if cur_pos > 3000:
             self.set_position(0)
+            self.say(self.tr("Kembali ke awal lagu"))
         elif self.current_index > 0:
             self.play_track(self.current_index - 1)
+            self.announce_track("Lagu sebelumnya. Lagu {i} dari {n}: {title}")
+        else:
+            self.say(self.tr("Tidak ada lagu sebelumnya"))
 
     def set_position(self, position):
         if self.is_bass_active:
@@ -1386,6 +1540,7 @@ del "%~f0"
             reply = QMessageBox.question(self, "Sleep Timer Aktif", "Timer tidur sedang berjalan. Apakah Anda ingin membatalkannya?", QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
             if reply == QMessageBox.StandardButton.Yes:
                 self.sleep_timer.stop()
+                self.say(self.tr("Timer tidur dibatalkan"))
                 self.notify("Sleep Timer", "Timer tidur berhasil dibatalkan.")
             return
 
@@ -1395,6 +1550,7 @@ del "%~f0"
             self.sleep_timer.setSingleShot(True)
             self.sleep_timer.timeout.connect(self.pause_for_sleep_timer)
             self.sleep_timer.start(minutes * 60 * 1000)
+            self.say(self.tr("Timer tidur {n} menit").format(n=minutes))
             self.notify("Sleep Timer", f"Pemutaran akan dijeda otomatis dalam {minutes} menit.")
 
     def pause_for_sleep_timer(self):
