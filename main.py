@@ -18,8 +18,36 @@ from PyQt6.QtNetwork import QLocalServer, QLocalSocket
 from bass_engine import BassEngine
 from speech import Speech
 
-APP_VERSION = "2.1.1"
+APP_VERSION = "2.1.2"
 GITHUB_REPO = "Mahfud-PG/pc-player"
+
+
+def version_tuple(value):
+    """Ubah tag versi menjadi tuple angka supaya 2.1.10 dianggap lebih baru dari 2.1.9."""
+    parts = []
+    for part in str(value).lstrip("vV").split("."):
+        digits = "".join(c for c in part if c.isdigit())
+        if digits:
+            parts.append(int(digits))
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def is_newer(remote_version, local_version):
+    """True bila versi rilis lebih tinggi daripada versi yang terpasang."""
+    return version_tuple(remote_version) > version_tuple(local_version)
+
+
+def looks_like_executable(path, min_size=1_000_000):
+    """Validasi kasar berkas unduhan: harus PE (MZ) dan berukuran wajar."""
+    try:
+        if os.path.getsize(path) < min_size:
+            return False
+        with open(path, "rb") as handle:
+            return handle.read(2) == b"MZ"
+    except OSError:
+        return False
 
 # Daftar pintasan untuk tombol H; tiap bagian diterjemahkan lewat tr().
 SHORTCUT_HELP_PARTS = [
@@ -42,6 +70,7 @@ SHORTCUT_HELP_PARTS = [
     "I: info audio",
     "F11: layar penuh",
     "H: daftar pintasan ini",
+    "Control U: pasang pembaruan yang sudah diunduh",
 ]
 
 class UpdateCheckerThread(QThread):
@@ -67,22 +96,16 @@ class UpdateCheckerThread(QThread):
                 dl_url = None
                 for a in assets:
                     name = a.get("name", "").lower()
-                    if name.endswith(".exe"):
+                    if name.endswith(".exe") and not name.startswith("unins"):
                         dl_url = a.get("browser_download_url")
                         break
 
-                def parse_ver(v_str):
-                    parts = []
-                    for part in v_str.split("."):
-                        digits = "".join(c for c in part if c.isdigit())
-                        if digits:
-                            parts.append(int(digits))
-                    return parts
+                # Canary / pra-rilis tidak boleh masuk ke jalur pembaruan otomatis.
+                if data.get("draft") or data.get("prerelease"):
+                    self.no_update.emit(self.current_version)
+                    return
 
-                remote_v = parse_ver(tag)
-                local_v = parse_ver(self.current_version)
-
-                if dl_url and remote_v > local_v:
+                if dl_url and is_newer(tag, self.current_version):
                     self.update_found.emit(tag, body, dl_url)
                 else:
                     self.no_update.emit(self.current_version)
@@ -207,6 +230,12 @@ class PCPlayer(QMainWindow):
         self.settings = QSettings("MahfudPG", "PCPlayer")
         
         self.current_language = self.settings.value("language", "id")
+        # Pembaruan otomatis: cek di latar belakang, unduh, lalu pasang saat aplikasi ditutup.
+        self.is_auto_update = self.settings.value("auto_update", True, type=bool)
+        self.pending_update_path = None
+        self.pending_update_version = None
+        self._update_applied = False
+        self._update_is_auto = False
 
         # Pengumuman pintasan: setiap tombol transport harus menjawab lewat NVDA.
         self.speaker = Speech()
@@ -261,8 +290,8 @@ class PCPlayer(QMainWindow):
         # Cek riwayat pemutaran terakhir
         QTimer.singleShot(500, self.prompt_resume_playback)
 
-        # Cek pembaruan otomatis di latar belakang secara hening setelah antarmuka aktif
-        QTimer.singleShot(2500, lambda: self.check_for_updates(silent=True))
+        # Cek pembaruan di latar belakang: otomatis bila diaktifkan, hening bila tidak.
+        QTimer.singleShot(2500, self.startup_update_check)
 
         # Cek argumen jika dibuka via Open With atau Folder (Double Click)
         if len(sys.argv) > 1:
@@ -395,6 +424,7 @@ class PCPlayer(QMainWindow):
         self.bind_shortcut(Qt.Key.Key_Right, self.forward_5s)
         self.bind_shortcut(Qt.Key.Key_Left, self.backward_5s)
         self.bind_shortcut(Qt.Key.Key_Escape, self.exit_fullscreen)
+        self.bind_shortcut("Ctrl+U", self.apply_pending_update_now)
 
         # Shortcut Kecepatan Pemutaran
         self.bind_shortcut(Qt.Key.Key_S, self.speed_slow)
@@ -460,9 +490,27 @@ class PCPlayer(QMainWindow):
             self.fetch_thread.finished_signal.connect(self.on_url_fetched)
             self.fetch_thread.start()
 
-    def check_for_updates(self, silent=True):
+    def startup_update_check(self):
+        """Cek pembaruan saat aplikasi siap; hanya berjalan bila fitur otomatis aktif."""
+        if self.is_auto_update:
+            self.check_for_updates(silent=True, auto=True)
+
+    def set_auto_update(self, enabled):
+        """Nyalakan atau matikan pembaruan otomatis, lalu simpan pilihannya."""
+        self.is_auto_update = bool(enabled)
+        self.settings.setValue("auto_update", self.is_auto_update)
+        if self.is_auto_update:
+            self.say(self.tr("Pembaruan otomatis aktif"), force=True)
+            self.notify(self.tr("Pembaruan Otomatis"), self.tr("PC Player memeriksa dan memasang pembaruan sendiri."))
+            self.check_for_updates(silent=True, auto=True)
+        else:
+            self.say(self.tr("Pembaruan otomatis nonaktif"), force=True)
+            self.notify(self.tr("Pembaruan Otomatis"), self.tr("Pembaruan hanya dipasang saat Anda memintanya."))
+
+    def check_for_updates(self, silent=True, auto=False):
         if hasattr(self, 'update_checker') and self.update_checker.isRunning():
             return
+        self._update_is_auto = bool(auto)
         self.update_checker = UpdateCheckerThread(APP_VERSION, GITHUB_REPO, silent=silent)
         self.update_checker.update_found.connect(self.on_update_found)
         self.update_checker.no_update.connect(lambda cur_v: self.on_no_update(cur_v, silent))
@@ -470,6 +518,15 @@ class PCPlayer(QMainWindow):
         self.update_checker.start()
 
     def on_update_found(self, tag, notes, dl_url):
+        self.pending_update_version = tag
+        if self.pending_update_path:
+            self.say(self.tr("Pembaruan {tag} sudah siap dipasang. Tekan Control U.").format(tag=tag), force=True)
+            return
+        if self._update_is_auto:
+            # Jangan pakai kotak dialog: fokus keyboard pengguna pembaca layar tidak boleh direbut.
+            self.say(self.tr("Pembaruan {tag} tersedia. Mengunduh di latar belakang.").format(tag=tag), force=True)
+            self.start_downloading_update(dl_url, tag)
+            return
         title = self.tr("Pembaruan Tersedia")
         msg = f"Pembaruan PC Player v{tag} telah tersedia!\nVersi Anda saat ini: v{APP_VERSION}\n\nCatatan Rilis:\n{notes}\n\nApakah Anda ingin mengunduh dan memperbarui sekarang?"
         reply = QMessageBox.question(
@@ -491,7 +548,10 @@ class PCPlayer(QMainWindow):
             QMessageBox.warning(self, "Pembaruan", f"Gagal memeriksa pembaruan:\n{err}")
 
     def start_downloading_update(self, dl_url, tag):
-        self.notify("Pembaruan", f"Mengunduh pembaruan v{tag}...")
+        self.pending_update_version = tag
+        self.notify(self.tr("Pembaruan"), self.tr("Mengunduh pembaruan v{tag}...").format(tag=tag))
+        if self._update_is_auto:
+            self.say(self.tr("Mengunduh pembaruan di latar belakang."), force=True)
         self.update_dl_thread = UpdateDownloadThread(dl_url)
         self.update_dl_thread.progress.connect(self.on_update_dl_progress)
         self.update_dl_thread.finished.connect(self.on_update_dl_finished)
@@ -503,37 +563,111 @@ class PCPlayer(QMainWindow):
 
     def on_update_dl_finished(self, new_exe_path):
         self.update_title()
-        current_exe = sys.executable if getattr(sys, "frozen", False) else os.path.abspath(sys.argv[0])
-        
-        if getattr(sys, "frozen", False):
-            bat_path = os.path.join(tempfile.gettempdir(), "pcplayer_apply_update.bat")
-            bat_content = f'''@echo off
-timeout /t 2 /nobreak >nul
-copy /y "{new_exe_path}" "{current_exe}" >nul
-explorer.exe "{current_exe}"
-del "%~f0"
-'''
+        if not looks_like_executable(new_exe_path):
             try:
-                with open(bat_path, "w", encoding="utf-8") as f:
-                    f.write(bat_content)
-                QMessageBox.information(
-                    self,
-                    "Memasang Pembaruan",
-                    "Pembaruan berhasil diunduh!\nAplikasi akan memulai ulang secara otomatis untuk menerapkan versi baru."
-                )
-                subprocess.Popen(["cmd.exe", "/c", bat_path], creationflags=subprocess.CREATE_NO_WINDOW)
-                QApplication.quit()
-            except Exception as e:
-                QMessageBox.warning(self, "Error", f"Gagal menerapkan pembaruan: {e}")
-        else:
+                os.remove(new_exe_path)
+            except OSError:
+                pass
+            self.say(self.tr("Unduhan pembaruan tidak valid dan dibatalkan."), force=True)
+            self.notify("Pembaruan", "Berkas pembaruan tidak valid; unduhan dibatalkan.")
+            return
+
+        self.pending_update_path = new_exe_path
+        version = self.pending_update_version or ""
+        if not getattr(sys, "frozen", False):
             QMessageBox.information(
                 self,
                 "Pembaruan Berhasil Diunduh",
                 f"File versi baru telah tersimpan di:\n{new_exe_path}"
             )
+            return
+
+        if self._update_is_auto:
+            self.say(
+                self.tr("Pembaruan {tag} siap dipasang. Tekan Control U untuk memasang sekarang, atau tutup PC Player agar dipasang otomatis.").format(tag=version),
+                force=True,
+            )
+            self.notify(self.tr("Pembaruan Siap"), self.tr("Akan dipasang saat PC Player ditutup, atau tekan Control U."))
+            return
+
+        self.confirm_install_update()
+
+    def confirm_install_update(self):
+        reply = QMessageBox.question(
+            self,
+            "Memasang Pembaruan",
+            "Pembaruan berhasil diunduh!\nAplikasi akan memulai ulang secara otomatis untuk menerapkan versi baru.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            self._install_pending_update(relaunch=True)
+
+    def apply_pending_update_now(self):
+        """Control U: pasang pembaruan yang sudah diunduh tanpa menunggu aplikasi ditutup."""
+        if not self.pending_update_path:
+            self.say(self.tr("Belum ada pembaruan yang siap dipasang."), force=True)
+            self.notify(self.tr("Pembaruan"), self.tr("Belum ada pembaruan yang siap dipasang."))
+            return
+        if not getattr(sys, "frozen", False):
+            self.say(self.tr("Pembaruan hanya bisa dipasang dari aplikasi hasil build."), force=True)
+            return
+        self.say(self.tr("Memasang pembaruan dan memulai ulang PC Player."), force=True)
+        QTimer.singleShot(900, lambda: self._install_pending_update(relaunch=True))
+
+    def _build_update_script(self, new_path, relaunch=True, pid=None):
+        """Susun skrip pembaruan: tunggu proses lama mati, timpa EXE, lalu opsional buka lagi."""
+        pid = os.getpid() if pid is None else pid
+        lines = [
+            "@echo off",
+            "setlocal",
+            f'set "TARGET={self._update_target_exe()}"',
+            f'set "NEW={new_path}"',
+            ":wait",
+            f'tasklist /fi "PID eq {pid}" /nh 2>nul | find "{pid}" >nul',
+            "if not errorlevel 1 (",
+            "  timeout /t 1 /nobreak >nul",
+            "  goto wait",
+            ")",
+            'copy /y "%NEW%" "%TARGET%" >nul',
+        ]
+        if relaunch:
+            lines.append('explorer.exe "%TARGET%"')
+        lines.append('del "%~f0"')
+        return "\n".join(lines) + "\n"
+
+    def _update_target_exe(self):
+        return sys.executable if getattr(sys, "frozen", False) else os.path.abspath(sys.argv[0])
+
+    def _install_pending_update(self, relaunch=True):
+        path = getattr(self, "pending_update_path", None)
+        if self._update_applied or not path:
+            return
+        if not looks_like_executable(path):
+            return
+        if not getattr(sys, "frozen", False):
+            return
+        self._update_applied = True
+
+        bat_path = os.path.join(tempfile.gettempdir(), "pcplayer_apply_update.bat")
+        script = self._build_update_script(path, relaunch=relaunch)
+        try:
+            with open(bat_path, "w", encoding="utf-8") as f:
+                f.write(script)
+            subprocess.Popen(["cmd.exe", "/c", bat_path], creationflags=subprocess.CREATE_NO_WINDOW)
+        except Exception as e:
+            self._update_applied = False
+            self.say(self.tr("Gagal menerapkan pembaruan."), force=True)
+            self.notify("Error", f"Gagal menerapkan pembaruan: {e}")
+            return
+        QApplication.quit()
 
     def on_update_dl_error(self, err):
         self.update_title()
+        if self._update_is_auto:
+            self.say(self.tr("Gagal mengunduh pembaruan."), force=True)
+            self.notify(self.tr("Pembaruan"), f"Gagal mengunduh pembaruan: {err}")
+            return
         QMessageBox.warning(self, "Error Unduh", f"Gagal mengunduh pembaruan:\n{err}")
 
     def notify(self, title, message):
@@ -916,6 +1050,9 @@ del "%~f0"
         info_action = sys_menu.addAction(self.tr("Info Audio (I)"))
         shortcut_help_action = sys_menu.addAction(self.tr("Daftar Pintasan (H)"))
         update_action = sys_menu.addAction(self.tr("Periksa Pembaruan..."))
+        auto_update_action = sys_menu.addAction(self.tr("Pembaruan Otomatis"))
+        auto_update_action.setCheckable(True)
+        auto_update_action.setChecked(self.is_auto_update)
         register_action = sys_menu.addAction(self.tr("Jadikan Pemutar Utama (Daftarkan ke Windows)"))
         
         context_menu.setStyleSheet("""
@@ -975,7 +1112,9 @@ del "%~f0"
         elif action == info_action:
             self.show_audio_info()
         elif action == update_action:
-            self.check_for_updates(silent=False)
+            self.check_for_updates(silent=False, auto=False)
+        elif action == auto_update_action:
+            self.set_auto_update(not self.is_auto_update)
         elif action == theme_action:
             self.is_dark_theme = not self.is_dark_theme
             self.settings.setValue("is_dark_theme", str(self.is_dark_theme).lower())
@@ -1520,6 +1659,7 @@ del "%~f0"
             
         if getattr(self, "is_closing", False):
             self.bass_engine.stop()
+            self._apply_pending_update_on_exit()
             event.accept()
             return
             
@@ -1533,7 +1673,18 @@ del "%~f0"
             self.do_fade_out(_close)
         else:
             self.bass_engine.stop()
+            self._apply_pending_update_on_exit()
             event.accept()
+
+    def _apply_pending_update_on_exit(self):
+        """Pasang pembaruan yang sudah diunduh setelah proses ini benar-benar berhenti."""
+        if getattr(self, "_update_applied", False):
+            return
+        if not getattr(self, "pending_update_path", None):
+            return
+        if not getattr(sys, "frozen", False):
+            return
+        self._install_pending_update(relaunch=False)
 
     def set_sleep_timer(self):
         from PyQt6.QtWidgets import QInputDialog, QMessageBox

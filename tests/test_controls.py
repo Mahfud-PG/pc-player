@@ -10,10 +10,6 @@ from PyQt6.QtCore import QSettings, QTimer, Qt
 from PyQt6.QtTest import QTest
 from main import PCPlayer
 
-@pytest.fixture(scope='session')
-def app():
-    return QApplication([])
-
 @pytest.fixture
 def player(app, tmp_path, monkeypatch):
     import main

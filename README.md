@@ -36,6 +36,16 @@
 - **`Ctrl + F`**: Cari lagu secara daring.
 - **`Ctrl + D`**: Unduh musik streaming yang sedang diputar.
 - **`[` / `]` / `\`**: Set Titik A Loop / Set Titik B Loop / Batalkan Loop.
+- **`Ctrl + U`**: Pasang pembaruan yang sudah diunduh lalu mulai ulang aplikasi.
+- **`H`**: Bacakan daftar seluruh pintasan.
+
+---
+
+## Pembaruan Otomatis
+
+PC Player memeriksa rilis terbaru di GitHub setiap kali dibuka. Bila ada versi baru, pembaruan diunduh di latar belakang tanpa merebut fokus keyboard, lalu dipasang otomatis saat aplikasi ditutup. Tekan `Ctrl + U` untuk memasang dan memulai ulang sekarang.
+
+Fitur ini bisa dimatikan lewat menu klik kanan → **Menu Info & Sistem** → hapus centang **Pembaruan Otomatis**. Pilihan disimpan dan tetap berlaku pada peluncuran berikutnya.
 
 ---
 
